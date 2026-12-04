@@ -103,23 +103,30 @@ class TestTimeout:
 
 class TestGreetingPolicy:
     def test_a_first_arrival_is_greeted(self, tracker):
-        assert tracker.should_greet(tracker.observe("phone", NEAR))
+        assert tracker.claim_greeting(tracker.observe("phone", NEAR))
+
+    def test_asking_twice_gives_the_same_answer(self, tracker):
+        # should_greet is a question, not a claim: it must not consume the
+        # greeting, or a caller that checks before acting loses it.
+        event = tracker.observe("phone", NEAR)
+        assert tracker.should_greet(event)
+        assert tracker.should_greet(event)
 
     def test_a_departure_is_never_greeted(self, tracker):
         tracker.observe("phone", NEAR)
-        assert not tracker.should_greet(tracker.observe("phone", FAR))
+        assert not tracker.claim_greeting(tracker.observe("phone", FAR))
 
     def test_nipping_out_and_back_does_not_greet_twice(self, tracker, clock):
-        tracker.should_greet(tracker.observe("phone", NEAR))
+        tracker.claim_greeting(tracker.observe("phone", NEAR))
         tracker.observe("phone", FAR)
         clock.advance(120)
-        assert not tracker.should_greet(tracker.observe("phone", NEAR))
+        assert not tracker.claim_greeting(tracker.observe("phone", NEAR))
 
     def test_coming_home_much_later_is_greeted_again(self, tracker, clock):
-        tracker.should_greet(tracker.observe("phone", NEAR))
+        tracker.claim_greeting(tracker.observe("phone", NEAR))
         tracker.observe("phone", FAR)
         clock.advance(3600)
-        assert tracker.should_greet(tracker.observe("phone", NEAR))
+        assert tracker.claim_greeting(tracker.observe("phone", NEAR))
 
 
 class TestMultipleDevices:

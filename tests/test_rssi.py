@@ -35,10 +35,14 @@ class TestSmoother:
             s.update(-80)
         assert s.value == pytest.approx(-80, abs=1.0)
 
-    def test_output_stays_within_the_range_of_its_inputs(self):
+    def test_output_stays_within_the_readings_seen_so_far(self):
+        # Against the running min and max, not the whole list: bounding by
+        # the final range is satisfied by an identity function.
         s = Smoother()
+        seen = []
         for r in [-70, -55, -90, -61, -66]:
-            assert -90 <= s.update(r) <= -55
+            seen.append(r)
+            assert min(seen) <= s.update(r) <= max(seen)
 
     def test_reset_clears_history(self):
         s = Smoother()

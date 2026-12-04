@@ -11,13 +11,21 @@ import logging
 import sys
 from typing import List, Tuple
 
-from .fingerprint import Advertisement, KnownDevices, fingerprint
+from .fingerprint import Advertisement, KnownDevices, address_kind, fingerprint
 from .greeter import EspeakSpeaker, Greeter, LoggingLights, QuietHours
 from .rssi import Calibration
 from .scanner import ReplaySource, scan_forever
 from .tracker import Tracker
 
 log = logging.getLogger("pitracker")
+
+
+class ConfigError(Exception):
+    """A command line that cannot be acted on."""
+
+
+def parser_error(message: str):
+    raise ConfigError(message)
 
 
 class _SilentSpeaker:
@@ -42,8 +50,20 @@ def parse_known(pairs: List[str]) -> List[Tuple[str, str]]:
 def build_tracker(args) -> Tracker:
     known = KnownDevices()
     for name, address in parse_known(args.known):
-        # Only a public address can be named. A phone's random address is
-        # gone in a quarter of an hour, so pairing a name to one is useless.
+        # An address on its own does not say whether it is public or
+        # random: the subtype bits only mean anything once you already know
+        # it is random, and a public address can carry any bit pattern. So a
+        # typed address is taken as public, which is the case worth naming,
+        # and the bits are used only to warn when it looks like one of the
+        # kinds that rotate.
+        kind = address_kind(address, is_public=False)
+        if kind in ("resolvable", "non-resolvable"):
+            log.warning(
+                "%s looks like a %s random address. Those rotate every few "
+                "minutes, so %s will stop being recognised. Use the device's "
+                "public or static random address instead.",
+                address, kind, name,
+            )
         known.register(
             fingerprint(Advertisement(address=address, rssi=0, is_public=True)), name
         )
@@ -51,8 +71,14 @@ def build_tracker(args) -> Tracker:
 
     calibration = Calibration()
     for pair in args.calibrate:
+        if "=" not in pair:
+            parser_error(f"--calibrate wants ADDRESS=RSSI_AT_1M, got {pair!r}")
         address, value = pair.split("=", 1)
-        calibration.set(f"addr:{address.strip().lower()}", float(value))
+        try:
+            reading = float(value)
+        except ValueError:
+            parser_error(f"--calibrate needs a number, got {value!r}")
+        calibration.set(f"addr:{address.strip().lower()}", reading)
 
     speaker = _SilentSpeaker() if args.silent else EspeakSpeaker(voice=args.voice)
     greeter = Greeter(
@@ -75,8 +101,8 @@ def main(argv=None) -> int:
     parser.add_argument("--scene", default="welcome")
     parser.add_argument("--voice", default="en-gb")
     parser.add_argument("--silent", action="store_true", help="log instead of speaking")
-    parser.add_argument("--quiet-from", type=int, default=22)
-    parser.add_argument("--quiet-until", type=int, default=7)
+    parser.add_argument("--quiet-from", type=int, default=22, choices=range(24))
+    parser.add_argument("--quiet-until", type=int, default=7, choices=range(24))
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -84,7 +110,10 @@ def main(argv=None) -> int:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
     )
-    tracker = build_tracker(args)
+    try:
+        tracker = build_tracker(args)
+    except ConfigError as exc:
+        parser.error(str(exc))
 
     if args.replay:
         for advert in ReplaySource(args.replay):
@@ -93,7 +122,12 @@ def main(argv=None) -> int:
         return 0
 
     try:
-        asyncio.run(scan_forever(tracker.observe, adapter=args.adapter))
+        # on_tick drives sweep(). Departure is noticed by silence, which
+        # produces no advertisement, so without a timer nobody is ever
+        # marked away on a live scan.
+        asyncio.run(
+            scan_forever(tracker.observe, adapter=args.adapter, on_tick=tracker.sweep)
+        )
     except KeyboardInterrupt:
         log.info("stopping")
     return 0

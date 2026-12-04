@@ -1,9 +1,10 @@
 """Work out which device an advertisement came from.
 
 The hard part of recognising a phone over BLE is that you cannot trust its
-address. Since Bluetooth 4.2 a phone advertises a resolvable private address
-that rotates every fifteen minutes or so, specifically to stop what this
-module is doing. iOS and Android both do it by default.
+address. BLE has had resolvable private addresses since Bluetooth 4.0, and 4.2 moved
+resolving them into the controller. A phone rotates its address on a timer
+the spec recommends at fifteen minutes, specifically to stop what this module
+is doing, and iOS and Android both do it by default.
 
 So the address is only usable as an identity when it is a public one. For
 everything else the identity has to come from the shape of the advertisement:
@@ -18,8 +19,8 @@ import hashlib
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-# The two low bits of the top address byte say what kind of random address
-# this is. Core spec vol 6, part B, section 1.3.
+# The two most significant bits of the most significant byte say which kind
+# of random address this is. Core spec vol 6, part B, section 1.3.2.
 _RANDOM_KIND = {
     0b00: "non-resolvable",
     0b01: "resolvable",
@@ -41,9 +42,10 @@ def address_kind(address: str, is_public: bool) -> str:
 def is_stable_address(address: str, is_public: bool) -> bool:
     """True when this address will still identify the device in an hour.
 
-    Public addresses are burned in. Static random addresses hold until the
-    device reboots, which is good enough for a house. Resolvable and
-    non-resolvable ones rotate and must not be used as an identity.
+    A public address is a fixed identity address and never rotates. A static
+    random address may not change while the device is powered, so it holds
+    until a power cycle, which is good enough for a house. Resolvable and
+    non-resolvable addresses rotate and cannot be used as an identity.
     """
     return address_kind(address, is_public) in ("public", "static")
 
@@ -73,9 +75,10 @@ class Fingerprint:
     def trustworthy(self) -> bool:
         """Whether this is safe to hang a person's name on.
 
-        A soft fingerprint is fine for counting devices in a room. It is not
-        fine for deciding who just walked in, because two of the same handset
-        with the same apps installed will collide.
+        A soft fingerprint is not safe for deciding who just walked in: two
+        of the same handset with the same apps installed produce the same key.
+        Most iPhones advertise no service UUIDs, no name and no tx power, so
+        in practice they all collapse onto one manufacturer-only key.
         """
         return self.stable
 
@@ -122,7 +125,9 @@ class KnownDevices:
     because they bought the same phone.
     """
 
-    _names: Dict[str, str] = field(default_factory=dict)
+    # init=False so the refusal in register() cannot be stepped around by
+    # constructing KnownDevices(_names={...}) directly.
+    _names: Dict[str, str] = field(default_factory=dict, init=False)
 
     def register(self, fp: Fingerprint, name: str) -> None:
         if not fp.trustworthy:
@@ -133,6 +138,13 @@ class KnownDevices:
         self._names[fp.key] = name
 
     def name_for(self, fp: Fingerprint) -> Optional[str]:
+        """The registered name, or None.
+
+        Checked again here rather than trusting the key alone, so a soft key
+        that happens to collide with a registered one still gets no name.
+        """
+        if not fp.trustworthy:
+            return None
         return self._names.get(fp.key)
 
     def __len__(self) -> int:

@@ -43,10 +43,13 @@ class TestBuildTracker:
         tracker = build_tracker(args)
         assert tracker.calibration.get("addr:ac:de:48:00:11:22") == -52
 
-    def test_silent_does_not_build_a_speaker_that_shells_out(self):
+    def test_silent_does_not_shell_out(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr("subprocess.run", lambda *a, **k: calls.append(a))
         args = Args()
         args.silent = True
-        assert not isinstance(build_tracker(args).greeter.speaker, EspeakSpeaker)
+        build_tracker(args).greeter.speaker.say("Welcome home, Sebastian")
+        assert calls == []
 
     def test_without_silent_it_uses_espeak(self):
         args = Args()

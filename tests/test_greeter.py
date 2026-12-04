@@ -19,6 +19,13 @@ class FakeLights:
         self.scenes.append(scene)
 
 
+class _At:
+    """A clock stopped at one hour of the day."""
+
+    def __init__(self, hour):
+        self.hour = hour
+
+
 @pytest.fixture
 def parts():
     speaker, lights = FakeSpeaker(), FakeLights()
@@ -73,7 +80,19 @@ class TestQuietHours:
         assert greeter.welcome("Sebastian", hour=14) is True
         assert speaker.said == ["Welcome home, Sebastian"]
 
-    def test_without_an_hour_quiet_hours_cannot_apply(self):
+    def test_the_hour_defaults_to_now_so_quiet_hours_still_apply(self):
+        # The live caller passes no hour. This used to mean quiet hours were
+        # skipped for every real greeting while the tests looked fine.
         speaker, lights = FakeSpeaker(), FakeLights()
-        greeter = Greeter(speaker, lights, quiet_hours=QuietHours(22, 7))
+        greeter = Greeter(speaker, lights, quiet_hours=QuietHours(22, 7),
+                          clock=lambda: _At(3))
+        assert greeter.welcome("Sebastian") is False
+        assert speaker.said == []
+        assert lights.scenes == ["welcome"]
+
+    def test_the_hour_defaults_to_now_and_speaks_in_the_daytime(self):
+        speaker, lights = FakeSpeaker(), FakeLights()
+        greeter = Greeter(speaker, lights, quiet_hours=QuietHours(22, 7),
+                          clock=lambda: _At(14))
         assert greeter.welcome("Sebastian") is True
+        assert speaker.said == ["Welcome home, Sebastian"]

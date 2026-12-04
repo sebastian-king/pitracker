@@ -20,20 +20,26 @@ is the 2021 code, and the commit dates say what they say.
 Recognising a phone over BLE sounds like reading its address. The address is
 designed to defeat exactly that, so it rarely works.
 
-Since Bluetooth 4.2 phones advertise a resolvable private address that
-rotates every fifteen minutes or so. iOS and Android both do it out of the
-box, and it exists to stop shops tracking you around a shopping centre. It
-stops this too.
+BLE has had resolvable private addresses since Bluetooth 4.0, and 4.2 moved
+resolving them into the controller. A phone rotates its address on a timer
+the spec recommends at fifteen minutes. iOS and Android both do it out of
+the box, and it exists to stop shops tracking you around a shopping centre.
+It stops this too.
 
 What you can tell from the address is which kind it is. The top two bits of
 the first byte say so:
 
-| Bits | Kind           | Useful as an identity           |
-|------|----------------|---------------------------------|
-| n/a  | public         | yes, it is burned in            |
-| 0b11 | static random  | yes, until the device reboots   |
-| 0b01 | resolvable     | no, it rotates                  |
-| 0b00 | non-resolvable | no, it rotates                  |
+| Bits | Kind           | Useful as an identity            |
+|------|----------------|----------------------------------|
+| n/a  | public         | yes, it is a fixed identity      |
+| 0b11 | static random  | yes, until a power cycle         |
+| 0b01 | resolvable     | no, it rotates                   |
+| 0b00 | non-resolvable | no, it rotates                   |
+| 0b10 | reserved       | unknown, so treated as rotating  |
+
+Those bits only mean anything once you know the address is random. A public
+address can carry any pattern, so BlueZ's `AddressType` is what actually
+decides, and anything it does not report is treated as random.
 
 For the two that rotate, `fingerprint.py` falls back to the shape of the
 advertisement instead: which services it offers, the manufacturer ID, the
@@ -62,8 +68,9 @@ it, each distance estimate is out by a fixed amount that differs per person.
 Arrival and departure use two thresholds, in `presence.py`. With only one,
 somebody standing in the hall at the edge of range crosses it back and
 forth, and every crossing is a greeting. Departure works on a timeout, as
-missed advertisements are normal and a device that goes quiet for three
-seconds has almost certainly stayed put.
+missed advertisements are normal and a device that goes quiet for a few
+seconds has almost certainly stayed put. It takes 45 seconds of silence
+before anyone is called away.
 
 The smoothing costs something, and the trade is worth it. The filter wants a
 run of readings before it will agree you have arrived, so the greeting comes
@@ -102,8 +109,11 @@ python -m pitracker.cli --replay capture.jsonl
 ### Finding your own address and calibration figure
 
 ```
-sudo hcitool lescan          # or: bluetoothctl scan on
+bluetoothctl scan on
 ```
+
+(`hcitool` is the older answer, and it is deprecated and no longer built by
+default.)
 
 For the calibration figure, stand one metre from the Pi, watch the reported
 RSSI for a few seconds and take the middle of it. Pass that to
@@ -129,7 +139,13 @@ wrong the moment a wall or a person is in the way. It can tell "in this room" fr
 
 A device with a rotating address and nothing else distinctive in its
 advertisement cannot be identified at all, and the code reports that rather
-than guessing.
+than guessing. Most iPhones advertise no service UUIDs, no name and no
+transmit power, so in practice every one of them collapses onto a single
+manufacturer-only key.
+
+It only sees a phone that is advertising. A locked handset with nothing
+running that wants to advertise is silent, and silence is indistinguishable
+from being out.
 
 Anyone can broadcast any advertisement they like, so what this recognises is
 a device carried by somebody it guesses is you. Fine for turning the lights

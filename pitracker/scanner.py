@@ -9,14 +9,15 @@ from __future__ import annotations
 import json
 import logging
 import random
-from typing import Iterable, Iterator, List, Optional
+from typing import Callable, Iterator, List, Optional
 
 from .fingerprint import Advertisement
 
 log = logging.getLogger(__name__)
 
-# A BLE radio reports roughly this range. Anything outside it is not a
-# reading, it is a bug in whatever produced the number.
+# A BLE radio reports roughly this range. BlueZ also uses -127 to mean "no
+# RSSI available", so anything outside the range is a missing reading rather
+# than a strong one.
 RSSI_FLOOR = -100
 RSSI_CEILING = -30
 
@@ -30,20 +31,47 @@ def _service_uuids(advertisement_data) -> tuple:
     return tuple(getattr(advertisement_data, "service_uuids", ()) or ())
 
 
-def from_bleak(device, advertisement_data) -> Advertisement:
+def address_is_public(device) -> bool:
+    """Ask BlueZ whether this address is public or random.
+
+    BlueZ exposes org.bluez.Device1.AddressType, which bleak passes through
+    in device.details. Without it there is no way to tell a public address
+    from a static random one, and guessing wrong in the permissive direction
+    would let a name be pinned to an address that rotates in a quarter of an
+    hour. So an unknown type is treated as random.
+    """
+    details = getattr(device, "details", None)
+    props = {}
+    if isinstance(details, dict):
+        props = details.get("props") or details
+    if isinstance(props, dict):
+        kind = props.get("AddressType")
+        if isinstance(kind, str):
+            return kind.lower() == "public"
+    return False
+
+
+def from_bleak(device, advertisement_data) -> Optional[Advertisement]:
     """Convert one bleak callback into our own type.
 
-    bleak does not tell us whether an address is public or random, and on
-    macOS it hands back an opaque UUID rather than an address at all. Linux
-    is the target here, where BlueZ gives a real address, and anything that
-    does not look public is treated as random. Guessing wrong is safe in one
-    direction only, so the guess is the cautious one.
+    Returns None when the radio gave no usable signal strength, rather than
+    letting a missing reading through as 0 dBm, which would look like the
+    strongest possible signal and fire an instant arrival.
     """
-    address = getattr(device, "address", "") or ""
+    rssi = getattr(advertisement_data, "rssi", None)
+    if rssi is None:
+        rssi = getattr(device, "rssi", None)
+    if rssi is None:
+        return None
+    rssi = int(rssi)
+    if not RSSI_FLOOR <= rssi <= RSSI_CEILING:
+        log.debug("ignoring advert with out-of-range rssi %d", rssi)
+        return None
+
     return Advertisement(
-        address=address,
-        rssi=int(getattr(advertisement_data, "rssi", getattr(device, "rssi", 0)) or 0),
-        is_public=False,
+        address=getattr(device, "address", "") or "",
+        rssi=rssi,
+        is_public=address_is_public(device),
         name=getattr(advertisement_data, "local_name", None) or getattr(device, "name", None),
         tx_power=getattr(advertisement_data, "tx_power", None),
         service_uuids=_service_uuids(advertisement_data),
@@ -51,19 +79,33 @@ def from_bleak(device, advertisement_data) -> Advertisement:
     )
 
 
-async def scan_forever(callback, adapter: Optional[str] = None):
-    """Run a bleak scanner and hand each advertisement to callback."""
+async def scan_forever(
+    callback,
+    adapter: Optional[str] = None,
+    on_tick: Optional[Callable[[], None]] = None,
+    tick_seconds: float = 1.0,
+):
+    """Run a bleak scanner and hand each advertisement to callback.
+
+    on_tick runs once a second. Departure is noticed by a device going quiet,
+    which by definition produces no advertisement, so without a timer nothing
+    would ever mark anybody away.
+    """
+    import asyncio
+
     from bleak import BleakScanner
 
     def on_advert(device, advertisement_data):
-        callback(from_bleak(device, advertisement_data))
+        advert = from_bleak(device, advertisement_data)
+        if advert is not None:
+            callback(advert)
 
     kwargs = {"adapter": adapter} if adapter else {}
     async with BleakScanner(detection_callback=on_advert, **kwargs):
-        import asyncio
-
         while True:
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(tick_seconds)
+            if on_tick is not None:
+                on_tick()
 
 
 class ReplaySource:

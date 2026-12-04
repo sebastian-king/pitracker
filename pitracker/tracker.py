@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterable, List, Optional
+from collections import deque
+from typing import Callable, Deque, Dict, Iterable, List, Optional
 
 from .fingerprint import Advertisement, Fingerprint, KnownDevices, fingerprint
 from .greeter import Greeter
@@ -53,6 +54,7 @@ class Tracker:
         greeter: Optional[Greeter] = None,
         publish: Optional[Callable[[str], None]] = None,
         smoother_factory: Callable[[], Smoother] = Smoother,
+        max_events: int = 500,
     ):
         self.known = known or KnownDevices()
         self.presence = presence or PresenceTracker()
@@ -61,7 +63,9 @@ class Tracker:
         self.publish = publish
         self._smoother_factory = smoother_factory
         self._smoothers: Dict[str, Smoother] = {}
-        self.events: List[Event] = []
+        # Bounded: a street-facing Pi sees hundreds of devices a day and this
+        # used to be an unbounded list appended on every event.
+        self.events: Deque[Event] = deque(maxlen=max_events)
 
     def observe(self, advert: Advertisement) -> Reading:
         fp = fingerprint(advert)
@@ -92,7 +96,7 @@ class Tracker:
         log.info("%s is %s", event.name or event.key, event.presence.value)
         if self.greeter is None:
             return
-        if event.arrived and self.presence.should_greet(event):
+        if event.arrived and self.presence.claim_greeting(event):
             self.greeter.welcome(event.name)
 
     def sweep(self) -> List[Event]:
@@ -100,6 +104,10 @@ class Tracker:
         for event in gone:
             self.events.append(event)
             log.info("%s went quiet and is now away", event.key)
+        # presence.sweep() drops devices nobody has heard from in an hour.
+        # Their smoothers have to go with them or the leak just moves here.
+        for key in self.presence.forgotten:
+            self._smoothers.pop(key, None)
         return gone
 
     def run(self, adverts: Iterable[Advertisement]) -> List[Reading]:

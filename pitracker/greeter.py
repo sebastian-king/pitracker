@@ -7,10 +7,11 @@ somebody at four in the morning.
 """
 from __future__ import annotations
 
+import datetime
 import logging
 import subprocess
 from dataclasses import dataclass
-from typing import List, Optional, Protocol, Sequence
+from typing import Callable, List, Optional, Protocol
 
 log = logging.getLogger(__name__)
 
@@ -73,11 +74,13 @@ class Greeter:
         lights: Lights,
         scene: str = "welcome",
         quiet_hours: Optional[QuietHours] = None,
+        clock: Callable[[], datetime.datetime] = datetime.datetime.now,
     ):
         self.speaker = speaker
         self.lights = lights
         self.scene = scene
         self.quiet_hours = quiet_hours
+        self.clock = clock
         self.spoken: List[str] = []
 
     def welcome(self, name: Optional[str], hour: Optional[int] = None) -> bool:
@@ -86,11 +89,16 @@ class Greeter:
         An unknown device still gets the lights, because somebody has walked
         in either way. It does not get a name read out, since the only name
         available for an unrecognised device would be a guess.
+
+        hour defaults to now. It used to default to None, which meant quiet
+        hours were skipped entirely for every real caller.
         """
         self.lights.set_scene(self.scene)
         if name is None:
             return False
-        if hour is not None and self.quiet_hours and self.quiet_hours.covers(hour):
+        if hour is None:
+            hour = self.clock().hour
+        if self.quiet_hours and self.quiet_hours.covers(hour):
             log.info("quiet hours, not announcing %s", name)
             return False
         text = f"Welcome home, {name}"
