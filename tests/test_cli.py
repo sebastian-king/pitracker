@@ -72,6 +72,11 @@ class TestReplayRun:
                 "--replay", str(capture),
                 "--known", "Sebastian=AC:DE:48:00:11:22",
                 "--silent",
+                # Quiet hours default to 22:00-07:00 and are read from the
+                # clock, so without pinning this the test passes in the
+                # afternoon and fails overnight. An empty window covers
+                # nothing. TestQuietHours covers the window itself.
+                "--quiet-from", "0", "--quiet-until", "0",
             ])
         assert code == 0
         assert "would say: Welcome home, Sebastian" in caplog.text
